@@ -218,3 +218,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# SDGS: runtime data must never be committed
+*.db
+*.sqlite
+*.sqlite3
+sdgs_config.json
+SDGS_Data/
+*.zip
