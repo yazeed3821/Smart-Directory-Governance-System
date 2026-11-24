@@ -13,6 +13,7 @@ Role 1 `db` object/module must provide:
     is_file_protected(path)    -> bool
     log_action(action_taken, file_name, original_path,
                quarantine_id=None, stored_path=None) -> log_id
+    add_protected_file(path)   -> id (returns the existing id if already protected)
     get_quarantine_logs()      -> list[dict] of ALL log rows that carry a
                                   quarantine_id. keys: log_id, quarantine_id,
                                   action_taken, original_path, stored_path, timestamp
@@ -43,6 +44,10 @@ from datetime import datetime, timedelta
 DEFAULT_SCAN_INTERVAL_DAYS = 15
 DEFAULT_RETENTION_DAYS = 15
 TERMINAL_ACTIONS = {"File Recovered", "Permanent_Deletion"}
+RESTORABLE_ACTIONS = ("Moved to Quarantine", "Archived")
+# Expired quarantine files are cleaned when the scheduler starts and then this often.
+# Kept as a named constant so it can be shortened while checking.
+CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 # ----------------------------------------------------------------- helpers
@@ -161,23 +166,41 @@ class GovernanceEngine:
         return self._relocate(path, self.archive_dir, "Archived")
 
     def _active_quarantine(self):
+        """Quarantine entries only. Used ONLY by the permanent-deletion step, so the
+        cleanup can never delete an archived file."""
         rows = self.db.get_quarantine_logs()
         closed = {r["quarantine_id"] for r in rows if r["action_taken"] in TERMINAL_ACTIONS}
         return [r for r in rows
                 if r["action_taken"] == "Moved to Quarantine" and r["quarantine_id"] not in closed]
 
-    def recover_file(self, quarantine_id):
-        """Restore ONE quarantined file, identified by its unique id."""
-        entry = next((r for r in self._active_quarantine()
+    def _active_restorable(self):
+        """Quarantine AND archive entries that were not recovered or deleted later.
+        Used by restore_file and list_restorable. Reads only the log, never the disk."""
+        rows = self.db.get_quarantine_logs()
+        closed = {r["quarantine_id"] for r in rows if r["action_taken"] in TERMINAL_ACTIONS}
+        return [r for r in rows
+                if r["action_taken"] in RESTORABLE_ACTIONS and r["quarantine_id"] not in closed]
+
+    def restore_file(self, quarantine_id):
+        """Restore ONE quarantined or archived file, identified by its unique id.
+
+        Returns {'restored': bool, 'protected': bool, 'path': str, 'message': str}.
+        The file goes back to its original path (never overwriting: '(recovered N)'),
+        'File Recovered' is logged, then the final path is added to the protected list
+        and 'Protected After Recovery' is logged."""
+        result = {"restored": False, "protected": False, "path": "", "message": ""}
+        entry = next((r for r in self._active_restorable()
                       if r["quarantine_id"] == quarantine_id), None)
         if entry is None:
-            return False
+            result["message"] = "Not found or already restored"
+            return result
         src, dest = entry["stored_path"], entry["original_path"]
         name = os.path.basename(dest)
-        if not os.path.exists(src):
+        if not src or not os.path.exists(src):
             self.db.log_action("Recovery Failed - File Missing", name, dest,
                                quarantine_id=quarantine_id)
-            return False
+            result["message"] = "File is missing from storage"
+            return result
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             final = _unique_path(dest)  # never overwrite something that now lives there
@@ -185,18 +208,81 @@ class GovernanceEngine:
         except (PermissionError, OSError) as exc:
             self.db.log_action(f"Recovery Failed - {type(exc).__name__}", name, dest,
                                quarantine_id=quarantine_id)
-            return False
+            result["message"] = "Could not move the file"
+            return result
         self.db.log_action("File Recovered", name, final, quarantine_id=quarantine_id)
-        return True
+        result.update(restored=True, path=final, message="Restored")
+        # Protect the final path so the next scan does not move the file again.
+        # (add_protected_file returns the existing id when already protected = success.)
+        try:
+            self.db.add_protected_file(final)
+            self.db.log_action("Protected After Recovery", os.path.basename(final), final,
+                               quarantine_id=quarantine_id)
+            result["protected"] = True
+        except Exception as exc:  # the restore stays valid; report and log the failure
+            try:
+                self.db.log_action(f"Protection Failed - {type(exc).__name__}",
+                                   os.path.basename(final), final,
+                                   quarantine_id=quarantine_id)
+            except Exception:
+                pass
+        return result
 
-    def clean_quarantine(self, now=None):
-        """The reaper: permanently delete files older than the retention setting."""
+    def recover_file(self, quarantine_id):
+        """Restore ONE file. True/False wrapper around restore_file()."""
+        return bool(self.restore_file(quarantine_id)["restored"])
+
+    def list_restorable(self, with_sizes=False, now=None):
+        """Entries that can still be restored (quarantine and archive), newest first.
+
+        days_left: retention days minus whole days since quarantined (min 0);
+        None for archive entries. size_mb: None unless with_sizes=True, then the
+        stored file's size in MB (0.0 if missing). With with_sizes=False the disk is
+        never touched."""
+        now = now or datetime.now()
+        retention = self._int_setting("quarantine_retention_days", DEFAULT_RETENTION_DAYS)
+        out = []
+        for r in sorted(self._active_restorable(), key=lambda r: r.get("log_id") or 0,
+                        reverse=True):
+            days_left = None
+            if r["action_taken"] == "Moved to Quarantine":
+                try:
+                    age = (now - _to_dt(r["timestamp"])).days
+                except (ValueError, TypeError, OverflowError):
+                    age = 0
+                days_left = max(0, retention - age)
+            size_mb = None
+            if with_sizes:
+                try:
+                    size_mb = os.path.getsize(r["stored_path"]) / (1024 * 1024)
+                except (OSError, TypeError, ValueError):
+                    size_mb = 0.0
+            out.append({
+                "log_id": r.get("log_id"),
+                "quarantine_id": r["quarantine_id"],
+                "file_name": r.get("file_name") or os.path.basename(r["original_path"] or ""),
+                "original_path": r["original_path"],
+                "stored_path": r["stored_path"],
+                "action_taken": r["action_taken"],
+                "timestamp": r["timestamp"],
+                "days_left": days_left,
+                "size_mb": size_mb,
+            })
+        return out
+
+    def _clean_quarantine_unlocked(self, now=None):
+        """The reaper, WITHOUT taking the scan lock (run_scan already holds it and the
+        lock is not re-entrant). Permanently deletes QUARANTINE files older than the
+        retention setting; archived files are never touched."""
         now = now or datetime.now()
         retention = self._int_setting("quarantine_retention_days", DEFAULT_RETENTION_DAYS)
         deleted = 0
         for r in self._active_quarantine():
-            if now - _to_dt(r["timestamp"]) < timedelta(days=retention):
-                continue
+            try:
+                if now - _to_dt(r["timestamp"]) < timedelta(days=retention):
+                    continue
+            except (ValueError, TypeError):
+                continue  # unreadable timestamp: leave the file alone
             name = os.path.basename(r["original_path"])
             try:
                 if os.path.exists(r["stored_path"]):
@@ -210,6 +296,16 @@ class GovernanceEngine:
                                quarantine_id=r["quarantine_id"])
             deleted += 1
         return deleted
+
+    def clean_quarantine(self, now=None):
+        """Public cleanup. Takes the scan lock without waiting so it never overlaps a
+        scan. Returns the number of deleted files, or None when a scan is running."""
+        if not self._scan_lock.acquire(blocking=False):
+            return None
+        try:
+            return self._clean_quarantine_unlocked(now)
+        finally:
+            self._scan_lock.release()
 
     # -------------------------------------------------------- scanning
     def is_scanning(self):
@@ -259,7 +355,7 @@ class GovernanceEngine:
                     pass
             if summary["status"] == "done":
                 try:
-                    summary["reaped"] = self.clean_quarantine()
+                    summary["reaped"] = self._clean_quarantine_unlocked()
                     self.db.set_setting("last_scan_time", datetime.now().isoformat())
                 except Exception as exc:
                     summary["errors"] += 1
@@ -335,7 +431,22 @@ class GovernanceEngine:
 
     def _sched_loop(self):
         next_run, last_interval = None, None
+        next_cleanup = 0  # 0 = clean once as soon as the scheduler starts
         while not self._stop.is_set():
+            # Cleanup of expired quarantine files: at start-up, then every
+            # CLEANUP_INTERVAL_SECONDS, in manual AND auto mode. Guarded on its own so a
+            # cleanup error can neither stop the thread nor block the auto-scan below.
+            if time.time() >= next_cleanup:
+                try:
+                    if self.clean_quarantine() is not None:
+                        next_cleanup = time.time() + CLEANUP_INTERVAL_SECONDS
+                    # None = a scan holds the lock: keep next_cleanup, retry next tick
+                except Exception as exc:
+                    try:
+                        self.db.log_action(f"Cleanup Error - {type(exc).__name__}", "", "")
+                    except Exception:
+                        pass
+                    next_cleanup = time.time() + CLEANUP_INTERVAL_SECONDS  # no tight error loop
             # The WHOLE tick is guarded: no error (bad setting, bad timestamp, scan failure)
             # may kill the scheduler thread.
             try:

@@ -1,19 +1,3 @@
-"""
-SDGS entry point (Role 5 wiring).
-
-    python main.py                     start the application (needs the UI package, see below)
-    python main.py --scan              run ONE scan from the terminal and print the summary
-    python main.py --scan --data-root D:\\sdgs_test    same, but with another data folder (safe testing)
-
-How the parts are connected (the order matters):
-  1. database.initialize_database(path) creates the database AND makes it the default one
-     that scanner.py reads (the scanner calls database.get_monitored_directories()).
-  2. GovernanceEngine(db, scanner, data_root) gets the SAME database object.
-  3. The engine's Quarantine/Archive folders are added to the scanner's exclusion list, so a
-     scan never re-scans files the application itself moved.
-UI contract (Role 4): the package src/ui/ must expose   run(db, engine)   which builds the
-window and calls mainloop(). main.py starts the scheduler before it and stops it afterwards.
-"""
 import argparse
 import os
 import sys
@@ -25,7 +9,6 @@ DEFAULT_DATA_ROOT = os.path.join(os.path.expanduser("~"), "SDGS_Data")
 
 
 def build_app(data_root=DEFAULT_DATA_ROOT):
-    """Create the database, the scanner and the engine, connected to each other."""
     import database
     import scanner as sc
     from governance_engine import GovernanceEngine
@@ -33,7 +16,7 @@ def build_app(data_root=DEFAULT_DATA_ROOT):
     os.makedirs(data_root, exist_ok=True)
     db = database.initialize_database(os.path.join(data_root, "sdgs_database.db"))
     engine = GovernanceEngine(db, sc.scanner, data_root=data_root)
-    for folder in (engine.quarantine_dir, engine.archive_dir):
+    for folder in (data_root, engine.quarantine_dir, engine.archive_dir):
         norm = sc._norm(folder)
         if norm not in sc.SYSTEM_EXCLUSIONS:
             sc.SYSTEM_EXCLUSIONS.append(norm)
@@ -66,7 +49,6 @@ def main(argv=None):
     finally:
         engine.stop_scheduler()
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
