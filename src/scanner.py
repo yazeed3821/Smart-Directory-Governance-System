@@ -27,17 +27,15 @@ log = logging.getLogger("sdgs.scanner")
 # Settings you can tweak
 # ---------------------------------------------------------------------------
 
-# Windows has had last-access-time updates switched OFF by default since Vista,
-# so "accessed" is often stale. When True, "age_date" = last-modified date and
-# Role 3's rule engine uses it first. Run check_atime_reliability() on your dev
-# machine to confirm, then leave this True (safe default) or set False.
+# On the Windows test machine, reading a file updated its last-access time.
+# Since other programs can also update it, use modified time for rule age.
 USE_MODIFIED_FOR_AGE = True
 
 # Extension format. True -> ".pdf"   False -> "pdf"
 # Must match what Role 4's rule form saves into Lifecycle_Rules.extension.
 EXTENSION_WITH_DOT = True
 
-# The app's own folders (never scan these, or quarantined files get re-processed)
+# The app's own data folder (never scan its database or stored files)
 APP_DATA_DIR = Path.home() / "SDGS_Data"
 QUARANTINE_DIR = APP_DATA_DIR / "Quarantine"
 ARCHIVE_DIR = APP_DATA_DIR / "Archive"
@@ -47,7 +45,7 @@ ARCHIVE_DIR = APP_DATA_DIR / "Archive"
 # ---------------------------------------------------------------------------
 
 def _build_system_exclusions():
-    paths = [QUARANTINE_DIR, ARCHIVE_DIR]
+    paths = [APP_DATA_DIR, QUARANTINE_DIR, ARCHIVE_DIR]
 
     if sys.platform.startswith("win"):
         sys_drive = os.environ.get("SystemDrive", "C:") + os.sep
@@ -57,6 +55,9 @@ def _build_system_exclusions():
             os.environ.get("ProgramFiles", os.path.join(sys_drive, "Program Files")),
             os.environ.get("ProgramFiles(x86)", os.path.join(sys_drive, "Program Files (x86)")),
             os.environ.get("ProgramData", os.path.join(sys_drive, "ProgramData")),
+            os.environ.get("APPDATA", os.path.join(str(Path.home()), "AppData", "Roaming")),
+            os.environ.get("LOCALAPPDATA", os.path.join(str(Path.home()), "AppData", "Local")),
+            Path.home() / "AppData",
             os.path.join(sys_drive, "$Recycle.Bin"),
             os.path.join(sys_drive, "System Volume Information"),
             os.path.join(sys_drive, "Recovery"),
@@ -70,19 +71,54 @@ def _build_system_exclusions():
 
 
 def _norm(path):
-    """Absolute, normalized, case-folded on Windows (so comparisons are safe)."""
-    return os.path.normcase(os.path.abspath(str(path)))
+    """Absolute normalized path; resolve Windows aliases for safe comparisons."""
+    value = os.fspath(path)
+    if os.name == "nt":
+        # Extended-length paths have a different textual prefix for the same path.
+        if value.startswith("\\\\?\\UNC\\"):
+            value = "\\\\" + value[8:]
+        elif value.startswith("\\\\?\\"):
+            value = value[4:]
+    normalized = os.path.normcase(os.path.abspath(value))
+    if os.name == "nt":
+        # realpath resolves existing 8.3 names and other filesystem aliases.
+        normalized = os.path.normcase(os.path.realpath(normalized))
+    return normalized
 
 
-def _is_inside(path, folder):
-    """True if `path` is `folder` itself or somewhere under it."""
-    path, folder = _norm(path), _norm(folder)
+def _under(path, folder):
+    """Fast check for paths that are already normalized (no disk access)."""
     if path == folder:
         return True
     return path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
+def _is_inside(path, folder):
+    """True if `path` is `folder` itself or somewhere under it."""
+    return _under(_norm(path), _norm(folder))
+
+
 SYSTEM_EXCLUSIONS = _build_system_exclusions()
+
+
+def is_blocked_path(path):
+    """Return True for drive roots, excluded system/app paths, or invalid paths."""
+    try:
+        if path is None:
+            return True
+        value = os.fspath(path)
+        if not isinstance(value, str) or not value.strip() or "\0" in value:
+            return True
+        raw_drive, raw_tail = os.path.splitdrive(value.strip())
+        if raw_drive and raw_tail in ("", "/", "\\"):
+            return True  # "C:", "C:\\", "C:/" before path resolution
+        normalized = _norm(value)
+        drive, tail = os.path.splitdrive(normalized)
+        if drive and tail in ("", os.sep):
+            return True
+        return any(_is_inside(normalized, excluded) for excluded in SYSTEM_EXCLUSIONS)
+    except Exception:
+        return True
 
 # ---------------------------------------------------------------------------
 # Windows file-attribute flags (used to detect symlinks/junctions/cloud files)
@@ -253,7 +289,9 @@ def scan_monitored_directories(get_dirs=None):
                     full = os.path.normpath(entry.path)
 
                     # Never touch system / app / user-excluded locations
-                    if any(_is_inside(full, b) for b in blocked):
+                    # `blocked` is normalized already; keep the hot loop disk-free.
+                    full_key = os.path.normcase(full)
+                    if any(_under(full_key, b) for b in blocked):
                         continue
 
                     st = entry.stat(follow_symlinks=False)
@@ -323,8 +361,25 @@ if __name__ == "__main__":
     import tempfile
 
     logging.basicConfig(level=logging.INFO)
-    base = tempfile.mkdtemp()
+    # Keep the self-test outside Windows' AppData\Local\Temp exclusion.
+    base = tempfile.mkdtemp(dir=str(Path.home()))
     try:
+        assert is_blocked_path(APP_DATA_DIR)
+        assert is_blocked_path(QUARANTINE_DIR)
+        assert is_blocked_path(ARCHIVE_DIR)
+        assert is_blocked_path(APP_DATA_DIR / "sdgs_database.db")
+        assert is_blocked_path("") and is_blocked_path("   ") and is_blocked_path(None)
+        assert not is_blocked_path(Path.home())
+        assert not is_blocked_path(base)
+        if sys.platform.startswith("win"):
+            assert is_blocked_path("C:\\")
+            assert is_blocked_path("c:/windows/system32")
+            assert is_blocked_path("C:/Program Files")
+            assert is_blocked_path(Path.home() / "AppData")
+            assert is_blocked_path(Path.home() / "AppData" / "Local")
+            downloads = str(Path.home() / "Downloads").replace("\\", "/").upper()
+            assert not is_blocked_path(downloads)
+
         os.makedirs(os.path.join(base, "docs", "sub"))
         os.makedirs(os.path.join(base, "skipme"))
         for rel in ("a.PDF", "docs/b.txt", "docs/sub/c.jpg", "skipme/d.txt"):
