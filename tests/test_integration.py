@@ -20,7 +20,7 @@ import governance_engine as ge  # noqa: E402
 class IntegrationTests(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sdgs_int_")
+        self.tmp = tempfile.mkdtemp(prefix="sdgs_int_", dir=os.path.expanduser("~"))
         self.watch = os.path.join(self.tmp, "watch")
         os.makedirs(self.watch)
         self.db = database.initialize_database(os.path.join(self.tmp, "db.sqlite"))
@@ -81,11 +81,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.engine.clean_quarantine(now=datetime.now() + timedelta(days=14)), 0)
         self.assertEqual(self.engine.clean_quarantine(now=datetime.now() + timedelta(days=16)), 1)
 
-    @unittest.expectedFailure
-    def test_06_KNOWN_GAP_restored_file_is_not_quarantined_again(self):
-        # Decision 3 (not implemented yet): after a restore the file should be protected.
-        # While this test is an "expected failure" the gap exists. When Role 3 fixes it,
-        # unittest reports an "unexpected success": then delete the decorator above.
+    def test_06_restored_file_is_not_quarantined_again(self):
+        # Decision 3: after a restore the file is protected, so the next scan leaves it alone.
         path = self.mk("a/cache.tmp")
         self.engine.run_scan("manual")
         qid = self.engine._active_quarantine()[0]["quarantine_id"]

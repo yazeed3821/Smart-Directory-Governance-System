@@ -58,6 +58,9 @@ class DatabaseManager:
                     for name in ('quarantine_id', 'stored_path'):
                         if name not in columns:
                             con.execute(f'ALTER TABLE Activity_Logs ADD COLUMN {name} TEXT')
+                rule_columns = {r['name'] for r in con.execute('PRAGMA table_info(Lifecycle_Rules)')}
+                if rule_columns and 'name' not in rule_columns:
+                    con.execute('ALTER TABLE Lifecycle_Rules ADD COLUMN name TEXT')
             con.executescript(Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
         finally:
             con.close()
@@ -98,16 +101,16 @@ class DatabaseManager:
         return (extension, size, _integer(max_age_days, 'max_age_days', 0), action,
                 _integer(priority, 'priority'))
 
-    def insert_rule(self, extension, min_size, max_age_days, action, priority=0):
-        return self._write('INSERT INTO Lifecycle_Rules(extension,min_size,max_age_days,action,priority) VALUES(?,?,?,?,?)',
-                           self._rule(extension,min_size,max_age_days,action,priority), True)
+    def insert_rule(self, extension, min_size, max_age_days, action, priority=0, name=None):
+        return self._write('INSERT INTO Lifecycle_Rules(extension,min_size,max_age_days,action,priority,name) VALUES(?,?,?,?,?,?)',
+                           self._rule(extension,min_size,max_age_days,action,priority) + ((name or '').strip() or None,), True)
 
     def get_all_rules(self):
-        return self._read('SELECT rule_id,extension,min_size,max_age_days,action,priority FROM Lifecycle_Rules ORDER BY priority DESC,rule_id')
+        return self._read('SELECT rule_id,extension,min_size,max_age_days,action,priority,name FROM Lifecycle_Rules ORDER BY priority DESC,rule_id')
 
-    def update_rule(self, rule_id, extension, min_size, max_age_days, action, priority=0):
-        return self._write('UPDATE Lifecycle_Rules SET extension=?,min_size=?,max_age_days=?,action=?,priority=? WHERE rule_id=?',
-                           self._rule(extension,min_size,max_age_days,action,priority) + (_integer(rule_id,'rule_id',1),))
+    def update_rule(self, rule_id, extension, min_size, max_age_days, action, priority=0, name=None):
+        return self._write('UPDATE Lifecycle_Rules SET extension=?,min_size=?,max_age_days=?,action=?,priority=?,name=? WHERE rule_id=?',
+                           self._rule(extension,min_size,max_age_days,action,priority) + ((name or '').strip() or None, _integer(rule_id,'rule_id',1)))
 
     def delete_rule(self, rule_id):
         return self._write('DELETE FROM Lifecycle_Rules WHERE rule_id=?', (_integer(rule_id,'rule_id',1),))
@@ -196,12 +199,12 @@ def _manager():
 
 
 # Explicit wrappers preserve signatures for teammates importing functions.
-def insert_rule(extension,min_size,max_age_days,action,priority=0):
-    return _manager().insert_rule(extension,min_size,max_age_days,action,priority)
+def insert_rule(extension,min_size,max_age_days,action,priority=0,name=None):
+    return _manager().insert_rule(extension,min_size,max_age_days,action,priority,name)
 def get_all_rules():
     return _manager().get_all_rules()
-def update_rule(rule_id,extension,min_size,max_age_days,action,priority=0):
-    return _manager().update_rule(rule_id,extension,min_size,max_age_days,action,priority)
+def update_rule(rule_id,extension,min_size,max_age_days,action,priority=0,name=None):
+    return _manager().update_rule(rule_id,extension,min_size,max_age_days,action,priority,name)
 def delete_rule(rule_id):
     return _manager().delete_rule(rule_id)
 def add_protected_file(full_path):

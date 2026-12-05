@@ -30,7 +30,7 @@ class DatabaseTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
     def test_defaults_and_restart(self):
-        self.assertEqual(self.db.get_setting('scan_mode'),'auto')
+        self.assertEqual(self.db.get_setting('scan_mode'),'manual')   # D1: default is manual
         for key in ('scan_interval_days','quarantine_retention_days'):
             self.assertEqual(self.db.get_setting(key),'15')
         self.db.set_setting('scan_mode','manual')
@@ -40,11 +40,28 @@ class DatabaseTests(unittest.TestCase):
         b = self.db.insert_rule('ALL',0,30,'delete',5)
         rules = self.db.get_all_rules()
         self.assertEqual([r['rule_id'] for r in rules],[b,a])
-        self.assertEqual(set(rules[0]),{'rule_id','extension','min_size','max_age_days','action','priority'})
+        self.assertEqual(set(rules[0]),{'rule_id','extension','min_size','max_age_days','action','priority','name'})
         self.assertTrue(self.db.update_rule(a,'.txt',2,60,'archive',8))
         self.assertEqual(self.db.get_all_rules()[0]['extension'],'.txt')
         self.assertTrue(self.db.delete_rule(a))
         self.assertFalse(self.db.delete_rule(a))
+    def test_rule_name_is_optional_and_trimmed(self):
+        a = self.db.insert_rule('pdf',0,30,'archive',1,name='  Old PDFs ')
+        b = self.db.insert_rule('tmp',0,0,'delete',2)
+        names = {r['rule_id']: r['name'] for r in self.db.get_all_rules()}
+        self.assertEqual(names[a],'Old PDFs')
+        self.assertIsNone(names[b])
+        self.db.update_rule(a,'pdf',0,30,'archive',1,name='   ')
+        self.assertIsNone({r['rule_id']: r['name'] for r in self.db.get_all_rules()}[a])
+    def test_old_database_without_name_column_is_upgraded(self):
+        old = Path(self.temp.name)/'old_rules.db'
+        with _open(old) as con:
+            con.execute('CREATE TABLE Lifecycle_Rules(rule_id INTEGER PRIMARY KEY AUTOINCREMENT, extension TEXT NOT NULL, min_size REAL NOT NULL DEFAULT 0, max_age_days INTEGER NOT NULL DEFAULT 0, action TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0)')
+            con.execute("INSERT INTO Lifecycle_Rules(extension,action) VALUES('.pdf','archive')")
+        db = DatabaseManager(old)
+        rules = db.get_all_rules()
+        self.assertEqual((rules[0]['extension'],rules[0]['name']),('.pdf',None))
+        DatabaseManager(old)          # opening a second time must not fail
     def test_rule_validation(self):
         for values in [('pdf',-1,0,'archive',0),('pdf',0,-1,'archive',0),('pdf',0,1.5,'archive',0),('pdf',float('nan'),0,'archive',0),('pdf',0,0,'bad',0)]:
             with self.assertRaises(ValueError): self.db.insert_rule(*values)

@@ -49,6 +49,10 @@ class MockDB:
             stored_path=stored_path, timestamp=datetime.now().isoformat()))
         return len(self.logs)
 
+    def add_protected_file(self, path):
+        self.protected.add(path)
+        return len(self.protected)
+
     def get_quarantine_logs(self):
         return [r for r in self.logs if r["quarantine_id"]]
 

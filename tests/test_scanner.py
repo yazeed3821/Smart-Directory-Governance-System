@@ -17,7 +17,7 @@ CONTRACT_KEYS = {"path", "name", "extension", "size_mb", "created", "modified", 
 class ScannerTests(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="sdgs_scan_")
+        self.tmp = tempfile.mkdtemp(prefix="sdgs_scan_", dir=os.path.expanduser("~"))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

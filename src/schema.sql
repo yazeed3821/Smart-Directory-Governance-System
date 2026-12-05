@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS Lifecycle_Rules (
  min_size REAL NOT NULL DEFAULT 0 CHECK(min_size >= 0),
  max_age_days INTEGER NOT NULL DEFAULT 0 CHECK(max_age_days >= 0),
  action TEXT NOT NULL,
- priority INTEGER NOT NULL DEFAULT 0
+ priority INTEGER NOT NULL DEFAULT 0,
+ name TEXT
 );
 CREATE TABLE IF NOT EXISTS Protected_Files (
  file_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,6 +34,6 @@ CREATE TABLE IF NOT EXISTS Monitored_Directories (
 );
 CREATE INDEX IF NOT EXISTS idx_rules_priority ON Lifecycle_Rules(priority DESC, rule_id);
 CREATE INDEX IF NOT EXISTS idx_logs_quarantine ON Activity_Logs(quarantine_id);
-INSERT OR IGNORE INTO Settings VALUES ('scan_mode','auto');
+INSERT OR IGNORE INTO Settings VALUES ('scan_mode','manual');
 INSERT OR IGNORE INTO Settings VALUES ('scan_interval_days','15');
 INSERT OR IGNORE INTO Settings VALUES ('quarantine_retention_days','15');
