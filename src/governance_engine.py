@@ -44,7 +44,9 @@ from functools import lru_cache
 
 DEFAULT_SCAN_INTERVAL_DAYS = 15
 DEFAULT_RETENTION_DAYS = 15
-TERMINAL_ACTIONS = {"File Recovered", "Permanent_Deletion"}
+# "Recovery Failed - File Missing" closes the entry too: the stored file is gone (for example
+# deleted by hand), so it can never be restored and must not stay in the lists forever.
+TERMINAL_ACTIONS = {"File Recovered", "Permanent_Deletion", "Recovery Failed - File Missing"}
 RESTORABLE_ACTIONS = ("Moved to Quarantine", "Archived")
 # Expired quarantine files are cleaned when the scheduler starts and then this often.
 # Kept as a named constant so it can be shortened while checking.
@@ -93,6 +95,17 @@ def _unique_path(path):
 
 
 # ------------------------------------------------------------------ engine
+
+def _drop_partial_copy(source, target):
+    """Windows can copy a file that is open in another program but then fail to delete the
+    original. shutil.move leaves the copy behind. If the original is still in place, the
+    move did not happen, so the leftover copy is removed (best effort, never raises)."""
+    try:
+        if os.path.exists(source) and os.path.exists(target):
+            os.remove(target)
+    except OSError:
+        pass
+
 class GovernanceEngine:
     def __init__(self, db, scanner, data_root=None, log_ignored=False, poll_seconds=5):
         self.db = db
@@ -171,6 +184,7 @@ class GovernanceEngine:
             os.makedirs(dest_root, exist_ok=True)
             shutil.move(path, dest)
         except (PermissionError, OSError) as exc:
+            _drop_partial_copy(path, dest)
             self.db.log_action(f"Skipped - {type(exc).__name__}", name, path)
             return None
         self.db.log_action(action_label, name, path, quarantine_id=qid, stored_path=dest)
@@ -218,11 +232,13 @@ class GovernanceEngine:
                                quarantine_id=quarantine_id)
             result["message"] = "File is missing from storage"
             return result
+        final = dest
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             final = _unique_path(dest)  # never overwrite something that now lives there
             shutil.move(src, final)
         except (PermissionError, OSError) as exc:
+            _drop_partial_copy(src, final)
             self.db.log_action(f"Recovery Failed - {type(exc).__name__}", name, dest,
                                quarantine_id=quarantine_id)
             result["message"] = "Could not move the file"
@@ -254,7 +270,7 @@ class GovernanceEngine:
 
         days_left: retention days minus whole days since quarantined (min 0);
         None for archive entries. size_mb: None unless with_sizes=True, then the
-        stored file's size in MB (0.0 if missing). With with_sizes=False the disk is
+        stored file's size in MB (0.0 if missing) and exists says whether the file is on disk. With with_sizes=False the disk is
         never touched."""
         now = now or datetime.now()
         retention = self._int_setting("quarantine_retention_days", DEFAULT_RETENTION_DAYS)
@@ -268,12 +284,13 @@ class GovernanceEngine:
                 except (ValueError, TypeError, OverflowError):
                     age = 0
                 days_left = max(0, retention - age)
-            size_mb = None
+            size_mb = exists = None
             if with_sizes:
                 try:
                     size_mb = os.path.getsize(r["stored_path"]) / (1024 * 1024)
+                    exists = True
                 except (OSError, TypeError, ValueError):
-                    size_mb = 0.0
+                    size_mb, exists = 0.0, False
             out.append({
                 "log_id": r.get("log_id"),
                 "quarantine_id": r["quarantine_id"],
@@ -284,6 +301,7 @@ class GovernanceEngine:
                 "timestamp": r["timestamp"],
                 "days_left": days_left,
                 "size_mb": size_mb,
+                "exists": exists,
             })
         return out
 

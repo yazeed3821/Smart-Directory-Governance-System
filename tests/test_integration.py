@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
@@ -96,6 +97,51 @@ class IntegrationTests(unittest.TestCase):
         self.engine.recover_file(qid)
         self.engine.run_scan("manual")
         self.assertTrue(os.path.exists(path))
+
+
+
+    def test_07_failed_move_leaves_no_copy_behind(self):
+        """Windows case: the file is copied into Quarantine but the original cannot be deleted
+        because another program has it open. No orphan copy may stay in Quarantine."""
+        busy = self.mk("busy.tmp", "data")
+        real_move = shutil.move
+
+        def copy_then_fail(src, dst):
+            shutil.copy2(src, dst)
+            raise PermissionError("file is in use")
+
+        with mock.patch.object(ge.shutil, "move", side_effect=copy_then_fail):
+            s = self.engine.run_scan("manual")
+        self.assertTrue(os.path.exists(busy))
+        self.assertEqual(os.listdir(self.engine.quarantine_dir), [])
+        self.assertEqual(s["quarantined"], 0)
+        self.assertEqual(self.engine.list_restorable(), [])
+        s2 = self.engine.run_scan("manual")            # next scan, file is free again
+        self.assertEqual(s2["quarantined"], 1)
+        self.assertFalse(os.path.exists(busy))
+        self.assertEqual(len(os.listdir(self.engine.quarantine_dir)), 1)
+
+
+
+    def test_08_file_deleted_by_hand_is_reported_and_closed(self):
+        """A stored file removed from the Quarantine folder by hand: lists show it as missing,
+        the first restore attempt fails cleanly and closes the entry."""
+        self.mk("gone.tmp", "x")
+        self.mk("kept.tmp", "y")
+        self.engine.run_scan("manual")
+        rows = self.engine.list_restorable(with_sizes=True)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["exists"] for r in rows))
+        victim = next(r for r in rows if r["file_name"] == "gone.tmp")
+        os.remove(victim["stored_path"])
+        rows = self.engine.list_restorable(with_sizes=True)
+        self.assertEqual(sorted(r["exists"] for r in rows), [False, True])
+        res = self.engine.restore_file(victim["quarantine_id"])
+        self.assertFalse(res["restored"])
+        self.assertEqual(res["message"], "File is missing from storage")
+        left = self.engine.list_restorable(with_sizes=True)
+        self.assertEqual([r["file_name"] for r in left], ["kept.tmp"])
+        self.assertEqual(self.engine.restore_file(victim["quarantine_id"])["message"], "Not found or already restored")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,12 @@ class DatabaseManager:
     def _connect(self):
         con = sqlite3.connect(self.db_path, timeout=30)
         con.row_factory = sqlite3.Row
+        # Every log row is its own transaction. With the default setting each commit waits for
+        # the disk, so a scan of 30,000 files took about 10 minutes on Windows (80% of the
+        # time was spent waiting there). With synchronous=OFF the data is handed to Windows
+        # without waiting. A crash of this program cannot damage the database (the journal
+        # file still protects each write); only a sudden power loss in the middle of a write could.
+        con.execute('PRAGMA synchronous=OFF')
         return con
 
     def initialize_database(self):

@@ -581,6 +581,8 @@ class DashboardView(ScrollableView):
             q_count = a_count = 0
             q_mb = a_mb = 0.0
             for e in self.app.engine.list_restorable(with_sizes=True):
+                if not e.get("exists"):
+                    continue                  # file was removed by hand: do not count it
                 if e.get("action_taken") == "Moved to Quarantine":
                     q_count += 1
                     q_mb += e.get("size_mb") or 0.0
