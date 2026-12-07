@@ -225,3 +225,7 @@ __marimo__/
 sdgs_config.json
 SDGS_Data/
 *.zip
+
+build/
+dist/
+*.spec
