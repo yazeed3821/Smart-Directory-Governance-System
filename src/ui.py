@@ -443,6 +443,7 @@ class DashboardView(ScrollableView):
     def __init__(self, parent, app):
         super().__init__(parent)
         self.app = app
+        self._token = 0
         body = self.body
         ttk.Label(body, text="Dashboard", style="Title.TLabel").pack(anchor="w")
         ttk.Label(body, text="Overview of your folders and what the system has done.",
@@ -551,17 +552,17 @@ class DashboardView(ScrollableView):
         self._scan_ui_reset(f"Finished. {stats.get('scanned', 0)} files scanned.")
         for key, var in self.result_vars.items():
             var.set(str(stats.get(key, 0)))
-        self.refresh_data()
-        messagebox.showinfo(
-            "Scan Results",
-            f"Scan finished.\n\n"
-            f"Scanned: {stats.get('scanned', 0)}\n"
-            f"Quarantined: {stats.get('quarantined', 0)}\n"
-            f"Archived: {stats.get('archived', 0)}\n"
-            f"Protected (skipped): {stats.get('protected', 0)}\n"
-            f"No rule matched: {stats.get('ignored', 0)}\n"
-            f"Skipped (file in use or missing): {stats.get('skipped', 0)}\n"
-            f"Errors: {stats.get('errors', 0)}")
+        text = (f"Scan finished.\n\n"
+                f"Scanned: {stats.get('scanned', 0)}\n"
+                f"Quarantined: {stats.get('quarantined', 0)}\n"
+                f"Archived: {stats.get('archived', 0)}\n"
+                f"Protected (skipped): {stats.get('protected', 0)}\n"
+                f"No rule matched: {stats.get('ignored', 0)}\n"
+                f"Skipped (file in use or missing): {stats.get('skipped', 0)}\n"
+                f"Errors: {stats.get('errors', 0)}")
+        # Show the dialog only after the numbers behind it are updated (a dialog can pause the
+        # screen updates, and the cards would show old numbers until it is closed).
+        self.refresh_data(after=lambda: messagebox.showinfo("Scan Results", text))
 
     def open_folder(self, folder):
         path = Path(folder)
@@ -573,7 +574,9 @@ class DashboardView(ScrollableView):
         except Exception as exc:
             messagebox.showerror("Error", f"Could not open the folder: {exc}")
 
-    def refresh_data(self):
+    def refresh_data(self, after=None):
+        self._token += 1
+        token = self._token
         last = self.app.db.get_setting("last_scan_time")
         self.time_var.set("Last scan: " + (str(last).replace("T", " ")[:19] if last else "never"))
 
@@ -596,16 +599,24 @@ class DashboardView(ScrollableView):
             return q_count, format_size(q_mb), a_count, format_size(a_mb), totals
 
         def show(r):
+            if token != self._token:      # a newer refresh was started: ignore this late answer
+                if after:
+                    after()
+                return
             self.q_var.set(f"{r[0]} file{'s' if r[0] != 1 else ''}")
             self.q_sub.set(f"Total size: {r[1]}")
             self.a_var.set(f"{r[2]} file{'s' if r[2] != 1 else ''}")
             self.a_sub.set(f"Total size: {r[3]}")
             for key, count in r[4].items():
                 self.total_vars[key].set(str(count))
+            if after:
+                after()
 
         def failed(exc):
             self.q_var.set("Could not load")
             self.q_sub.set(f"{type(exc).__name__}: {exc}")
+            if after:
+                after()
 
         self.app.run_background(work, show, failed)
 
@@ -1416,8 +1427,8 @@ class SettingsView(ScrollableView):
         mode = (db.get_setting("scan_mode") or "manual") == "auto"
         interval = str(db.get_setting("scan_interval_days") or "15")
         retention = str(db.get_setting("quarantine_retention_days") or "15")
-        self.interval_entry.state(["!disabled"])
-        self.auto_var.set(mode)
+        self.auto_var.set(mode)                     # this also switches the interval box on or off
+        self.interval_entry.state(["!disabled"])    # a disabled box ignores typing, so enable it first
         for entry, value in ((self.interval_entry, interval), (self.retention_entry, retention)):
             entry.delete(0, "end")
             entry.insert(0, value)
