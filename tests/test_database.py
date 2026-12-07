@@ -40,7 +40,7 @@ class DatabaseTests(unittest.TestCase):
         b = self.db.insert_rule('ALL',0,30,'delete',5)
         rules = self.db.get_all_rules()
         self.assertEqual([r['rule_id'] for r in rules],[b,a])
-        self.assertEqual(set(rules[0]),{'rule_id','extension','min_size','max_age_days','action','priority','name'})
+        self.assertEqual(set(rules[0]),{'rule_id','extension','min_size','max_age_days','action','priority','name','folder_path'})
         self.assertTrue(self.db.update_rule(a,'.txt',2,60,'archive',8))
         self.assertEqual(self.db.get_all_rules()[0]['extension'],'.txt')
         self.assertTrue(self.db.delete_rule(a))
@@ -60,8 +60,39 @@ class DatabaseTests(unittest.TestCase):
             con.execute("INSERT INTO Lifecycle_Rules(extension,action) VALUES('.pdf','archive')")
         db = DatabaseManager(old)
         rules = db.get_all_rules()
-        self.assertEqual((rules[0]['extension'],rules[0]['name']),('.pdf',None))
+        self.assertEqual((rules[0]['extension'],rules[0]['name'],rules[0]['folder_path']),('.pdf',None,None))
         DatabaseManager(old)          # opening a second time must not fail
+    def test_rule_folder_scope_is_optional_and_normalised(self):
+        folder = Path(self.temp.name)/'docs'
+        a = self.db.insert_rule('pdf',0,30,'archive',1,name='Scoped',folder_path=folder)
+        b = self.db.insert_rule('tmp',0,0,'delete',2)
+        rules = {r['rule_id']: r for r in self.db.get_all_rules()}
+        self.assertEqual(rules[a]['folder_path'], database._path(folder))
+        self.assertIsNone(rules[b]['folder_path'])
+        self.assertTrue(self.db.update_rule(a,'pdf',0,30,'archive',1,name='Scoped',folder_path=None))
+        self.assertIsNone({r['rule_id']: r for r in self.db.get_all_rules()}[a]['folder_path'])
+    def test_identical_rule_is_refused(self):
+        self.db.insert_rule('pdf',5,30,'archive',3,name='A',folder_path=Path(self.temp.name))
+        with self.assertRaises(ValueError):
+            self.db.insert_rule('.PDF',5,30,'archive',3,name='a',folder_path=Path(self.temp.name))   # same name
+        self.db.insert_rule('tmp',0,7,'delete',1)
+        with self.assertRaises(ValueError):
+            self.db.insert_rule('tmp',0,7,'delete',1)                                               # all fields equal
+        self.db.insert_rule('tmp',0,7,'delete',1,folder_path=Path(self.temp.name))                   # other folder: allowed
+        self.assertEqual(len(self.db.get_all_rules()),3)
+    def test_rule_names_must_be_unique_but_empty_is_allowed(self):
+        self.db.insert_rule('pdf',0,1,'archive',1,name='Same')
+        with self.assertRaises(ValueError):
+            self.db.insert_rule('docx',0,2,'archive',2,name='same')
+        self.db.insert_rule('docx',0,2,'archive',2)
+        self.db.insert_rule('xlsx',0,3,'archive',3,name='  ')
+        self.assertEqual(len(self.db.get_all_rules()),3)
+    def test_update_may_keep_own_name_but_not_take_anothers(self):
+        a = self.db.insert_rule('pdf',0,1,'archive',1,name='One')
+        b = self.db.insert_rule('docx',0,2,'archive',2,name='Two')
+        self.assertTrue(self.db.update_rule(a,'pdf',0,5,'archive',1,name='One'))
+        with self.assertRaises(ValueError):
+            self.db.update_rule(b,'docx',0,2,'archive',2,name='One')
     def test_rule_validation(self):
         for values in [('pdf',-1,0,'archive',0),('pdf',0,-1,'archive',0),('pdf',0,1.5,'archive',0),('pdf',float('nan'),0,'archive',0),('pdf',0,0,'bad',0)]:
             with self.assertRaises(ValueError): self.db.insert_rule(*values)

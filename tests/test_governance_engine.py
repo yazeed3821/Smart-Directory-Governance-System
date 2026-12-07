@@ -63,8 +63,8 @@ class MockDB:
         self.settings[key] = value
 
 
-def rule(rule_id, ext, action, priority=1, min_size=0, max_age_days=0):
-    return {"rule_id": rule_id, "extension": ext, "action": action,
+def rule(rule_id, ext, action, priority=1, min_size=0, max_age_days=0, folder=None):
+    return {"rule_id": rule_id, "extension": ext, "action": action, "folder_path": folder,
             "priority": priority, "min_size": min_size, "max_age_days": max_age_days}
 
 
@@ -145,6 +145,37 @@ class GovernanceEngineTests(unittest.TestCase):
         md = self.meta(f, self.new)       # accessed/modified جديدة
         md["age_date"] = self.old         # بس رول 2 حدد تاريخ بديل قديم
         self.assertIsNotNone(self.engine.evaluate_file(md))
+
+    # ---------------------------------------------- 1b) قاعدة مرتبطة بمجلد
+    def test_05b_rule_with_folder_only_matches_files_inside_it(self):
+        inside = self.make_file(os.path.join(self.watch, "a"), "x.pdf")
+        outside = self.make_file(os.path.join(self.watch, "b"), "y.pdf")
+        self.db.rules = [rule(1, "pdf", "ARCHIVE", folder=os.path.join(self.watch, "a"))]
+        ev = self.engine.evaluate_file
+        self.assertIsNotNone(ev(self.meta(inside, self.old)))
+        self.assertIsNone(ev(self.meta(outside, self.old)))
+
+    def test_05c_folder_name_prefix_is_not_a_match(self):
+        sibling = self.make_file(os.path.join(self.watch, "a_other"), "x.pdf")
+        self.db.rules = [rule(1, "pdf", "ARCHIVE", folder=os.path.join(self.watch, "a"))]
+        self.assertIsNone(self.engine.evaluate_file(self.meta(sibling, self.old)))
+
+    def test_05d_tie_folder_rule_beats_global_and_deeper_beats_shallower(self):
+        deep = os.path.join(self.watch, "a", "b")
+        f = self.make_file(deep, "x.pdf")
+        self.db.rules = [rule(1, "pdf", "DELETE", priority=5),
+                         rule(2, "pdf", "ARCHIVE", priority=5, folder=os.path.join(self.watch, "a")),
+                         rule(3, "pdf", "DELETE", priority=5, folder=deep)]
+        self.assertEqual(self.engine.evaluate_file(self.meta(f, self.old))["rule_id"], 3)
+        self.db.rules = [rule(1, "pdf", "DELETE", priority=5),
+                         rule(2, "pdf", "ARCHIVE", priority=5, folder=os.path.join(self.watch, "a"))]
+        self.assertEqual(self.engine.evaluate_file(self.meta(f, self.old))["rule_id"], 2)
+
+    def test_05e_priority_still_comes_before_folder(self):
+        f = self.make_file(os.path.join(self.watch, "a"), "x.pdf")
+        self.db.rules = [rule(1, "pdf", "DELETE", priority=9),
+                         rule(2, "pdf", "ARCHIVE", priority=5, folder=os.path.join(self.watch, "a"))]
+        self.assertEqual(self.engine.evaluate_file(self.meta(f, self.old))["rule_id"], 1)
 
     # --------------------------------------------- 2) العمليات على الملفات
     def test_06_protected_file_is_never_touched(self):

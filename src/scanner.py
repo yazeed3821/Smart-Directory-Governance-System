@@ -303,6 +303,10 @@ def scan_monitored_directories(get_dirs=None):
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(full)
                     elif entry.is_file(follow_symlinks=False):
+                        # Office creates a hidden "~$name.docx" lock file while a document is open.
+                        # It is not a user file: moving it would disturb the open document.
+                        if entry.name.startswith("~$"):
+                            continue
                         # Online-only cloud files: skip, never read them
                         if _is_cloud_placeholder(st):
                             log.info("Skipping cloud placeholder: %s", full)

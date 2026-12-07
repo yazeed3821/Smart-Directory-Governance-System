@@ -59,8 +59,9 @@ class DatabaseManager:
                         if name not in columns:
                             con.execute(f'ALTER TABLE Activity_Logs ADD COLUMN {name} TEXT')
                 rule_columns = {r['name'] for r in con.execute('PRAGMA table_info(Lifecycle_Rules)')}
-                if rule_columns and 'name' not in rule_columns:
-                    con.execute('ALTER TABLE Lifecycle_Rules ADD COLUMN name TEXT')
+                for column in ('name', 'folder_path'):
+                    if rule_columns and column not in rule_columns:
+                        con.execute(f'ALTER TABLE Lifecycle_Rules ADD COLUMN {column} TEXT')
             con.executescript(Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
         finally:
             con.close()
@@ -101,16 +102,61 @@ class DatabaseManager:
         return (extension, size, _integer(max_age_days, 'max_age_days', 0), action,
                 _integer(priority, 'priority'))
 
-    def insert_rule(self, extension, min_size, max_age_days, action, priority=0, name=None):
-        return self._write('INSERT INTO Lifecycle_Rules(extension,min_size,max_age_days,action,priority,name) VALUES(?,?,?,?,?,?)',
-                           self._rule(extension,min_size,max_age_days,action,priority) + ((name or '').strip() or None,), True)
+    @staticmethod
+    def _clean_name(name):
+        return (name or '').strip() or None
+
+    @staticmethod
+    def _folder(folder_path):
+        """None / empty = the rule applies to every monitored folder."""
+        if folder_path is None or not str(folder_path).strip():
+            return None
+        return _path(folder_path)
+
+    def _check_rule_unique(self, con, rule, name, folder, own_id=None):
+        """A rule is refused when (a) every form field equals an existing rule, or
+        (b) another rule already has exactly the same (non-empty) name."""
+        for row in con.execute('SELECT rule_id,extension,min_size,max_age_days,action,priority,name,folder_path '
+                               'FROM Lifecycle_Rules'):
+            if own_id is not None and row['rule_id'] == own_id:
+                continue
+            if name is not None and (row['name'] or '').strip().lower() == name.lower():
+                raise ValueError(f"A rule named '{name}' already exists (rule #{row['rule_id']}). Choose another name.")
+            same = (row['extension'], float(row['min_size']), row['max_age_days'], row['action'],
+                    row['priority']) == (rule[0], float(rule[1]), rule[2], rule[3], rule[4])
+            if same and (row['name'] or None) == name and (row['folder_path'] or None) == folder:
+                raise ValueError(f"This rule already exists (rule #{row['rule_id']}).")
+
+    def insert_rule(self, extension, min_size, max_age_days, action, priority=0, name=None, folder_path=None):
+        rule = self._rule(extension, min_size, max_age_days, action, priority)
+        name, folder = self._clean_name(name), self._folder(folder_path)
+        con = self._connect()
+        try:
+            with con:
+                self._check_rule_unique(con, rule, name, folder)
+                return con.execute(
+                    'INSERT INTO Lifecycle_Rules(extension,min_size,max_age_days,action,priority,name,folder_path) '
+                    'VALUES(?,?,?,?,?,?,?)', rule + (name, folder)).lastrowid
+        finally:
+            con.close()
 
     def get_all_rules(self):
-        return self._read('SELECT rule_id,extension,min_size,max_age_days,action,priority,name FROM Lifecycle_Rules ORDER BY priority DESC,rule_id')
+        return self._read('SELECT rule_id,extension,min_size,max_age_days,action,priority,name,folder_path '
+                          'FROM Lifecycle_Rules ORDER BY priority DESC,rule_id')
 
-    def update_rule(self, rule_id, extension, min_size, max_age_days, action, priority=0, name=None):
-        return self._write('UPDATE Lifecycle_Rules SET extension=?,min_size=?,max_age_days=?,action=?,priority=?,name=? WHERE rule_id=?',
-                           self._rule(extension,min_size,max_age_days,action,priority) + ((name or '').strip() or None, _integer(rule_id,'rule_id',1)))
+    def update_rule(self, rule_id, extension, min_size, max_age_days, action, priority=0, name=None, folder_path=None):
+        rule = self._rule(extension, min_size, max_age_days, action, priority)
+        rid = _integer(rule_id, 'rule_id', 1)
+        name, folder = self._clean_name(name), self._folder(folder_path)
+        con = self._connect()
+        try:
+            with con:
+                self._check_rule_unique(con, rule, name, folder, own_id=rid)
+                return con.execute(
+                    'UPDATE Lifecycle_Rules SET extension=?,min_size=?,max_age_days=?,action=?,priority=?,name=?,'
+                    'folder_path=? WHERE rule_id=?', rule + (name, folder, rid)).rowcount > 0
+        finally:
+            con.close()
 
     def delete_rule(self, rule_id):
         return self._write('DELETE FROM Lifecycle_Rules WHERE rule_id=?', (_integer(rule_id,'rule_id',1),))
@@ -199,12 +245,12 @@ def _manager():
 
 
 # Explicit wrappers preserve signatures for teammates importing functions.
-def insert_rule(extension,min_size,max_age_days,action,priority=0,name=None):
-    return _manager().insert_rule(extension,min_size,max_age_days,action,priority,name)
+def insert_rule(extension,min_size,max_age_days,action,priority=0,name=None,folder_path=None):
+    return _manager().insert_rule(extension,min_size,max_age_days,action,priority,name,folder_path)
 def get_all_rules():
     return _manager().get_all_rules()
-def update_rule(rule_id,extension,min_size,max_age_days,action,priority=0,name=None):
-    return _manager().update_rule(rule_id,extension,min_size,max_age_days,action,priority,name)
+def update_rule(rule_id,extension,min_size,max_age_days,action,priority=0,name=None,folder_path=None):
+    return _manager().update_rule(rule_id,extension,min_size,max_age_days,action,priority,name,folder_path)
 def delete_rule(rule_id):
     return _manager().delete_rule(rule_id)
 def add_protected_file(full_path):

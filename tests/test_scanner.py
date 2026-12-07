@@ -39,6 +39,10 @@ class ScannerTests(unittest.TestCase):
         self.mk("a.txt"); self.mk("sub/b.pdf"); self.mk("sub/deep/c.jpg")
         self.assertEqual(self.names(self.scan([self.tmp])), ["a.txt", "b.pdf", "c.jpg"])
 
+    def test_01b_office_lock_files_are_ignored(self):
+        self.mk("a.docx"); self.mk("~$a.docx"); self.mk("~$tmp.xlsx"); self.mk("keep~$.txt")
+        self.assertEqual(self.names(self.scan([self.tmp])), ["a.docx", "keep~$.txt"])
+
     def test_02_every_record_has_the_contract_keys(self):
         self.mk("a.txt")
         record = self.scan([self.tmp])[0]

@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS Lifecycle_Rules (
  max_age_days INTEGER NOT NULL DEFAULT 0 CHECK(max_age_days >= 0),
  action TEXT NOT NULL,
  priority INTEGER NOT NULL DEFAULT 0,
- name TEXT
+ name TEXT,
+ folder_path TEXT
 );
 CREATE TABLE IF NOT EXISTS Protected_Files (
  file_id INTEGER PRIMARY KEY AUTOINCREMENT,

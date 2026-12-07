@@ -40,6 +40,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta
+from functools import lru_cache
 
 DEFAULT_SCAN_INTERVAL_DAYS = 15
 DEFAULT_RETENTION_DAYS = 15
@@ -67,6 +68,17 @@ def _norm_ext(ext):
 
 def _is_wildcard(ext):
     return _norm_ext(ext) in ("all", "*", "")
+
+
+@lru_cache(maxsize=4096)
+def _norm_path(path):
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _in_folder(path, folder):
+    """True when `path` is the folder itself or anywhere below it."""
+    path, folder = _norm_path(path), _norm_path(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def _unique_path(path):
@@ -115,11 +127,13 @@ class GovernanceEngine:
     # ------------------------------------------------- rule evaluation
     def _sorted_rules(self):
         rules = [r for r in self.db.get_all_rules() if r.get("is_active", True)]
-        # priority DESC; tie-break 1: specific extension beats ALL;
-        # tie-break 2: lower rule_id (older rule) wins -> fully deterministic.
+        # priority DESC; tie-break 1: a rule tied to a folder beats a global one, and a deeper
+        # folder beats a shallower one; tie-break 2: specific extension beats ALL;
+        # tie-break 3: lower rule_id (older rule) wins -> fully deterministic.
         return sorted(
             rules,
             key=lambda r: (-(r.get("priority") or 0),
+                           -len(_norm_path(r["folder_path"])) if r.get("folder_path") else 0,
                            1 if _is_wildcard(r.get("extension")) else 0,
                            r.get("rule_id") or 0),
         )
@@ -138,6 +152,9 @@ class GovernanceEngine:
             if size < (rule.get("min_size") or 0):
                 continue
             if age_days < (rule.get("max_age_days") or 0):
+                continue
+            folder = rule.get("folder_path")
+            if folder and not _in_folder(md.get("path") or "", folder):
                 continue
             return rule
         return None

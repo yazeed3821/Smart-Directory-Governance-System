@@ -65,6 +65,13 @@ class IntegrationTests(unittest.TestCase):
         with open(t1) as f1, open(t2) as f2:
             self.assertEqual((f1.read(), f2.read()), ("AAA", "BBB"))
 
+    def test_02b_rule_tied_to_a_folder_only_touches_that_folder(self):
+        self.db.insert_rule("log", 0, 0, "delete", 9, folder_path=os.path.join(self.watch, "a"))
+        inside, outside = self.mk("a/x.log"), self.mk("b/y.log")
+        self.engine.run_scan("manual")
+        self.assertFalse(os.path.exists(inside))
+        self.assertTrue(os.path.exists(outside))
+
     def test_03_database_rejects_the_unsupported_move_action(self):
         with self.assertRaises(ValueError):
             self.db.insert_rule("log", 0, 0, "move", 1)
